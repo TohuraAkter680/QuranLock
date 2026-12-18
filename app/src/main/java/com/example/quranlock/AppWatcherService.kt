@@ -4,12 +4,25 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.view.accessibility.AccessibilityEvent
 import java.util.Calendar
 
 object LockState {
-    @Volatile var unlocked = false
+    // target app shesh kobe screen e dekha gechhe
+    @Volatile var lastSeen = 0L
+
+    // ager file gulor jonno rakha, ar kaje lage na
     @Volatile var lastLeftTime = 0L
+
+    @Volatile
+    var unlocked: Boolean = false
+        set(value) {
+            field = value
+            if (value) lastSeen = System.currentTimeMillis()
+        }
 
     private const val PREFS = "quranlock"
     private const val KEY_QUL_SLOT = "qulSlot"
@@ -48,43 +61,95 @@ class AppWatcherService : AccessibilityService() {
     )
     private val graceMs = 60_000L     // 1 minute
 
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastShown = 0L
+    private var pendingQul = false
+
+    // protita second e dekhe kon app screen e ache
+    private val tick = object : Runnable {
+        override fun run() {
+            try {
+                if (LockState.unlocked && inCall()) {
+                    LockState.lastSeen = System.currentTimeMillis()
+                }
+                syncQul()
+                val root = rootInActiveWindow
+                val pkg = root?.packageName?.toString()
+                root?.recycle()
+                evaluate(pkg)
+            } catch (e: Exception) {
+            }
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        handler.removeCallbacks(tick)
+        handler.post(tick)
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        handler.removeCallbacks(tick)
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(tick)
+        super.onDestroy()
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val pkg = event.packageName?.toString() ?: return
+        syncQul()
+        evaluate(event.packageName?.toString())
+    }
 
-        // nijer app, status bar, keyboard ignore
-        if (pkg == packageName || pkg == "com.android.systemui" ||
-            pkg.contains("inputmethod") || pkg.contains("keyboard")) return
+    // Tin Qul shesh hole mone rakho (ei slot er jonno)
+    private fun syncQul() {
+        if (LockState.unlocked && pendingQul) {
+            LockState.markQulDone(this)
+            pendingQul = false
+        }
+    }
+
+    private fun evaluate(pkg: String?) {
+        if (pkg == null) return
+        if (pkg == packageName) return                      // nijer screen
+        if (pkg.contains("inputmethod") || pkg.contains("keyboard")) return
+        if (pkg !in targets) return
 
         val now = System.currentTimeMillis()
 
-        if (pkg in targets) {
-            // call cholle lock dekhabe na
-            if (inCall()) {
-                LockState.lastLeftTime = 0
-                return
-            }
-            if (LockState.unlocked) {
-                val left = LockState.lastLeftTime
-                if (left != 0L && now - left > graceMs) {
-                    LockState.unlocked = false      // 1 min er beshi bairey chhilo
-                } else {
-                    LockState.lastLeftTime = 0
-                    return                          // ekhono unlocked
-                }
-            }
-            LockState.lastLeftTime = 0
+        // call cholle lock dekhabe na
+        if (inCall()) {
+            if (LockState.unlocked) LockState.lastSeen = now
+            return
+        }
 
-            if (!LockState.qulDone(this)) {
-                showScreen(LockActivity::class.java)     // tin qul
-            } else {
-                showScreen(DhikrActivity::class.java)    // 10 bar astagfirullah
-            }
+        // screen off thakle kichu korbo na
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (!pm.isInteractive) return
+
+        // 1 minute er beshi target app er baire chhilo
+        if (LockState.unlocked && now - LockState.lastSeen > graceMs) {
+            LockState.unlocked = false
+        }
+
+        if (LockState.unlocked) {
+            LockState.lastSeen = now
+            return
+        }
+
+        if (now - lastShown < 3000) return
+        lastShown = now
+
+        if (!LockState.qulDone(this)) {
+            pendingQul = true
+            showScreen(LockActivity::class.java)       // tin qul
         } else {
-            // target app theke ber hoyechhe, shomoy mone rakho
-            if (LockState.unlocked && LockState.lastLeftTime == 0L) {
-                LockState.lastLeftTime = now
-            }
+            pendingQul = false
+            showScreen(DhikrActivity::class.java)      // 10 bar astagfirullah
         }
     }
 
