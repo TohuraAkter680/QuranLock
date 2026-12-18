@@ -227,6 +227,7 @@ class LockActivity : Activity() {
 
         if (count == ticked.size) {
             done = true
+            LockState.markQulDone(this)
             LockState.unlocked = true
             LockState.lastLeftTime = 0
             finish()
